@@ -138,3 +138,59 @@ func TestInitPowerShell(t *testing.T) {
 		t.Fatalf("init pwsh failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}
 }
+
+func TestRestoreCLI_RejectsDuplicateTargetVersions(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sharedOrig := filepath.Join(root, "doc.txt")
+
+	oldMeta := recbin.EncodeMetadataV2(recbin.Metadata{
+		Version:      2,
+		OriginalSize: 3,
+		DeletedAt:    time.Now().Add(-24 * time.Hour).UTC(),
+		OriginalPath: sharedOrig,
+	})
+	newMeta := recbin.EncodeMetadataV2(recbin.Metadata{
+		Version:      2,
+		OriginalSize: 3,
+		DeletedAt:    time.Now().Add(-1 * time.Hour).UTC(),
+		OriginalPath: sharedOrig,
+	})
+	if err := os.WriteFile(filepath.Join(binDir, "$IVER01.txt"), oldMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "$RVER01.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "$IVER02.txt"), newMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "$RVER02.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both dry-run and execute with --overwrite must reject batch conflict.
+	for _, extra := range [][]string{{}, {"--yes", "--overwrite"}} {
+		var out, errBuf bytes.Buffer
+		args := append([]string{"restore", "doc.txt", "--root", binDir}, extra...)
+		rc := run(args, &out, &errBuf)
+		if rc == 0 {
+			t.Fatalf("expected non-zero exit for conflicting batch (%v), out=%s", extra, out.String())
+		}
+		if !strings.Contains(errBuf.String(), "conflict") {
+			t.Fatalf("expected conflict error message, got stderr=%q", errBuf.String())
+		}
+	}
+	if _, err := os.Stat(sharedOrig); !os.IsNotExist(err) {
+		t.Fatalf("expected no file restored when batch conflicts")
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "$IVER01.txt")); err != nil {
+		t.Fatalf("expected VER01 preserved")
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "$IVER02.txt")); err != nil {
+		t.Fatalf("expected VER02 preserved")
+	}
+}

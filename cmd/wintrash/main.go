@@ -17,7 +17,7 @@ import (
 	"github.com/Kut1nashi/wintrash/internal/shellop"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -403,19 +403,37 @@ func cmdRestore(args []string, stdout, stderr io.Writer) int {
 	}
 	type restoreReport struct {
 		DryRun  bool           `json:"dry_run"`
+		Error   string         `json:"error,omitempty"`
 		Results []restoreEntry `json:"results"`
+	}
+
+	plan, planErr := shellop.PlanRestoreBatch(matched, *toDir, *overwrite)
+	if planErr != nil {
+		report := restoreReport{
+			DryRun:  isDryRun,
+			Error:   planErr.Error(),
+			Results: []restoreEntry{},
+		}
+		if *jsonOut {
+			if rc := writeJSON(stdout, stderr, report); rc != 0 {
+				return rc
+			}
+			return 1
+		}
+		fmt.Fprintf(stderr, "wintrash restore: %v\n", planErr)
+		return 1
 	}
 
 	report := restoreReport{DryRun: isDryRun}
 	exitCode := 0
 
-	for _, it := range matched {
-		target := shellop.ResolveRestoreTarget(it, *toDir)
+	for _, p := range plan {
+		it := p.Item
 		if isDryRun {
 			report.Results = append(report.Results, restoreEntry{
 				ID:     it.ID,
 				From:   it.PayloadPath,
-				To:     target,
+				To:     p.Target,
 				Status: "would-restore",
 			})
 			continue
@@ -427,7 +445,7 @@ func cmdRestore(args []string, stdout, stderr io.Writer) int {
 			report.Results = append(report.Results, restoreEntry{
 				ID:     it.ID,
 				From:   it.PayloadPath,
-				To:     target,
+				To:     p.Target,
 				Status: "error",
 				Error:  rErr.Error(),
 			})

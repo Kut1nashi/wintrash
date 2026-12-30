@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf16"
 )
@@ -23,6 +24,7 @@ var (
 	ErrTruncated          = errors.New("recbin: truncated metadata file")
 	ErrUnsupportedVersion = errors.New("recbin: unsupported metadata format version")
 	ErrInvalidPathLength  = errors.New("recbin: invalid path length in metadata")
+	ErrInvalidPath        = errors.New("recbin: invalid or empty original path in metadata")
 )
 
 // Metadata represents the parsed contents of a Windows Recycle Bin $I* file.
@@ -50,6 +52,9 @@ func ParseMetadata(data []byte) (Metadata, error) {
 			return Metadata{}, fmt.Errorf("%w: v1 requires %d bytes, got %d", ErrTruncated, FormatV1Size, len(data))
 		}
 		path := decodeUTF16LE(data[24:FormatV1Size])
+		if strings.TrimSpace(path) == "" {
+			return Metadata{}, fmt.Errorf("%w: v1 metadata has empty original path", ErrInvalidPath)
+		}
 		return Metadata{
 			Version:      version,
 			OriginalSize: size,
@@ -67,6 +72,9 @@ func ParseMetadata(data []byte) (Metadata, error) {
 			return Metadata{}, fmt.Errorf("%w: v2 charCount=%d exceeds buffer len=%d", ErrInvalidPathLength, charCount, len(data))
 		}
 		path := decodeUTF16LE(data[28 : 28+int(byteLen)])
+		if strings.TrimSpace(path) == "" {
+			return Metadata{}, fmt.Errorf("%w: v2 metadata has empty original path", ErrInvalidPath)
+		}
 		return Metadata{
 			Version:      version,
 			OriginalSize: size,

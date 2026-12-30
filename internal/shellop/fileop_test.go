@@ -155,3 +155,114 @@ func TestPurgeItem_SafetyBoundary(t *testing.T) {
 		t.Fatalf("outside file should remain intact: %v", err)
 	}
 }
+
+func TestValidateRestoreTarget_RejectsInvalidPaths(t *testing.T) {
+	root := t.TempDir()
+	destDir := filepath.Join(root, "recovered")
+
+	cases := []struct {
+		name         string
+		origPath     string
+		destOverride string
+	}{
+		{"empty path", "", ""},
+		{"empty path with --to", "", destDir},
+		{"whitespace path with --to", "   ", destDir},
+		{"volume root", `C:\`, ""},
+		{"volume root with --to", `C:\`, destDir},
+		{"relative path", `relative\file.txt`, ""},
+		{"dot basename", `C:\dir\.`, destDir},
+		{"dotdot basename", `C:\dir\..`, destDir},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := recbin.Item{
+				ID:            "BAD01",
+				OriginalPath:  tc.origPath,
+				PayloadExists: true,
+			}
+			if got, err := ValidateRestoreTarget(item, tc.destOverride); !errors.Is(err, ErrInvalidTarget) {
+				t.Fatalf("ValidateRestoreTarget(%q, %q) = (%q, %v), want ErrInvalidTarget", tc.origPath, tc.destOverride, got, err)
+			}
+			if _, err := RestoreItem(item, tc.destOverride, true); !errors.Is(err, ErrInvalidTarget) {
+				t.Fatalf("RestoreItem(%q, %q) err = %v, want ErrInvalidTarget", tc.origPath, tc.destOverride, err)
+			}
+		})
+	}
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Fatalf("expected destOverride %s not to be created on invalid target", destDir)
+	}
+}
+
+func TestPlanRestoreBatch_DetectsDuplicateAndOverlap(t *testing.T) {
+	root := t.TempDir()
+	samePath := filepath.Join(root, "report.txt")
+
+	t.Run("duplicate original paths", func(t *testing.T) {
+		items := []recbin.Item{
+			{ID: "NEW01", OriginalPath: samePath, PayloadExists: true},
+			{ID: "OLD02", OriginalPath: samePath, PayloadExists: true},
+		}
+		if _, err := PlanRestoreBatch(items, "", true); !errors.Is(err, ErrRestoreConflict) {
+			t.Fatalf("got err %v, want ErrRestoreConflict", err)
+		}
+	})
+
+	t.Run("parent child overlap", func(t *testing.T) {
+		parent := filepath.Join(root, "project")
+		child := filepath.Join(parent, "sub", "data.txt")
+		items := []recbin.Item{
+			{ID: "DIR01", OriginalPath: parent, IsDir: true, PayloadExists: true},
+			{ID: "FIL02", OriginalPath: child, PayloadExists: true},
+		}
+		if _, err := PlanRestoreBatch(items, "", true); !errors.Is(err, ErrRestoreConflict) {
+			t.Fatalf("got err %v, want ErrRestoreConflict", err)
+		}
+	})
+
+	t.Run("collision under --to override", func(t *testing.T) {
+		destDir := filepath.Join(root, "out")
+		items := []recbin.Item{
+			{ID: "A", OriginalPath: filepath.Join(root, "dir1", "dup.txt"), PayloadExists: true},
+			{ID: "B", OriginalPath: filepath.Join(root, "dir2", "dup.txt"), PayloadExists: true},
+		}
+		if _, err := PlanRestoreBatch(items, destDir, true); !errors.Is(err, ErrRestoreConflict) {
+			t.Fatalf("got err %v, want ErrRestoreConflict", err)
+		}
+	})
+}
+
+func TestRestoreItem_OverwriteRollbackOnMoveFailure(t *testing.T) {
+	item, _ := setupBinItem(t, "replacement payload")
+	if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(item.OriginalPath, []byte("precious original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origMove := movePayloadFn
+	movePayloadFn = func(src, dst string) error {
+		return errors.New("simulated move failure")
+	}
+	defer func() { movePayloadFn = origMove }()
+
+	if _, err := RestoreItem(item, "", true); err == nil {
+		t.Fatal("expected error when movePayloadFn fails")
+	}
+
+	got, err := os.ReadFile(item.OriginalPath)
+	if err != nil {
+		t.Fatalf("original destination must be rolled back: %v", err)
+	}
+	if string(got) != "precious original" {
+		t.Fatalf("got %q, want %q", got, "precious original")
+	}
+	if _, err := os.Stat(item.PayloadPath); err != nil {
+		t.Fatalf("$R* payload must remain intact: %v", err)
+	}
+	if _, err := os.Stat(item.MetaPath); err != nil {
+		t.Fatalf("$I* metadata must remain intact: %v", err)
+	}
+}

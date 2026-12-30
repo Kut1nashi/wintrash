@@ -93,6 +93,25 @@ func TestParseMetadataErrors(t *testing.T) {
 			t.Fatalf("got err %v, want ErrUnsupportedVersion", err)
 		}
 	})
+
+	t.Run("v1 empty original path", func(t *testing.T) {
+		raw, err := EncodeMetadataV1(Metadata{Version: 1, OriginalPath: ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ParseMetadata(raw)
+		if !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("got err %v, want ErrInvalidPath", err)
+		}
+	})
+
+	t.Run("v2 whitespace original path", func(t *testing.T) {
+		raw := EncodeMetadataV2(Metadata{Version: 2, OriginalPath: "   \t  "})
+		_, err := ParseMetadata(raw)
+		if !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("got err %v, want ErrInvalidPath", err)
+		}
+	})
 }
 
 func TestFiletimeRoundTrip(t *testing.T) {

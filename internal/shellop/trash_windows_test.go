@@ -3,6 +3,7 @@
 package shellop
 
 import (
+	"errors"
 	"testing"
 	"unsafe"
 )
@@ -38,5 +39,22 @@ func TestEncodeDoubleNullUTF16(t *testing.T) {
 	}
 	if len(buf) < 2 || buf[len(buf)-1] != 0 || buf[len(buf)-2] != 0 {
 		t.Fatalf("buffer must end with double NUL: %v", buf)
+	}
+}
+
+func TestSendToTrash_RejectsUNCAndNonFixedDrive(t *testing.T) {
+	if err := SendToTrash([]string{`\\server\share\file.txt`}); !errors.Is(err, ErrUnsupportedTrashTarget) {
+		t.Fatalf("UNC path got err %v, want ErrUnsupportedTrashTarget", err)
+	}
+	if err := SendToTrash([]string{`\\?\UNC\server\share\file.txt`}); !errors.Is(err, ErrUnsupportedTrashTarget) {
+		t.Fatalf("extended UNC path got err %v, want ErrUnsupportedTrashTarget", err)
+	}
+	// Simulated removable drive (DRIVE_REMOVABLE = 2)
+	if err := validateTrashPath(`E:\temp\file.txt`, func(string) uint32 { return 2 }); !errors.Is(err, ErrUnsupportedTrashTarget) {
+		t.Fatalf("removable drive got err %v, want ErrUnsupportedTrashTarget", err)
+	}
+	// Simulated fixed drive (DRIVE_FIXED = 3)
+	if err := validateTrashPath(`C:\temp\file.txt`, func(string) uint32 { return driveFixed }); err != nil {
+		t.Fatalf("fixed drive unexpected err: %v", err)
 	}
 }
